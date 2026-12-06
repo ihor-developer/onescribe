@@ -1,7 +1,7 @@
 use crate::{
     Event, Events,
     background::Background,
-    capture::{Capture, LIMIT},
+    capture::{Capture, LIMIT, Microphones},
     delivery::Delivery,
     platform::{self, Desktop, Focus},
     settings::{Settings, Shortcut},
@@ -63,6 +63,7 @@ pub struct App {
     background: Background,
     delivery: Delivery,
     settings: Settings,
+    microphones: Option<Microphones>,
     tab: Tab,
     run: Run,
     model: ModelState,
@@ -105,6 +106,7 @@ impl App {
             background: Background::new(sink.clone())?,
             delivery: Delivery::new(sink)?,
             settings,
+            microphones: None,
             tab: Tab::Transcribe,
             run: Run::Idle,
             model: ModelState::Cold,
@@ -148,7 +150,7 @@ impl App {
             hotkey,
             live: false,
         };
-        self.capture.start();
+        self.capture.start(self.settings.microphone.clone());
         self.delivery.capture(focus);
         if !matches!(self.model, ModelState::Ready | ModelState::Loading) {
             self.load_model(self.settings.keep_loaded);
@@ -205,6 +207,7 @@ impl App {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
+                Event::Microphones(microphones) => self.microphones = Some(microphones),
                 Event::MicStarted => {
                     if let Run::Recording { live, .. } = &mut self.run {
                         *live = true;
@@ -215,12 +218,10 @@ impl App {
                         self.finish(format!("{error:#}"), true);
                     }
                 }
-                Event::Audio(audio) if matches!(self.run, Run::Stopping) => {
-                    let usable = audio.filter(|(samples, rate)| {
-                        samples.len() >= (*rate as usize / 8)
-                            && samples.iter().any(|sample| sample.abs() > 0.0001)
-                    });
-                    if let Some((samples, rate)) = usable {
+                Event::Audio(samples, rate) if matches!(self.run, Run::Stopping) => {
+                    if samples.len() >= rate as usize / 8
+                        && samples.iter().any(|sample| sample.abs() > 0.0001)
+                    {
                         self.run = Run::Transcribing;
                         self.background.transcribe(
                             self.settings.model,
@@ -232,7 +233,7 @@ impl App {
                         self.finish("No speech captured", false);
                     }
                 }
-                Event::Audio(_) => {}
+                Event::Audio(..) => {}
                 Event::Loaded(model, result) => {
                     if model == self.settings.model && matches!(self.model, ModelState::Loading) {
                         self.model = match result {
@@ -368,6 +369,7 @@ impl App {
         let idle = matches!(self.run, Run::Idle);
         let mut model_changed = false;
         let mut keep_changed = false;
+        let mut microphone_changed = false;
         ui.add_enabled_ui(idle, |ui| {
             egui::Grid::new("settings")
                 .num_columns(2)
@@ -414,14 +416,19 @@ impl App {
                         self.rebinding = !self.rebinding;
                     }
                     ui.end_row();
+                    ui.label("Microphone");
+                    microphone_changed = self.microphone_picker(ui);
+                    ui.end_row();
                 });
             ui.add_space(12.0);
             keep_changed = ui
                 .checkbox(&mut self.settings.keep_loaded, "Keep model loaded")
                 .changed();
         });
-        if model_changed || keep_changed {
+        if model_changed || keep_changed || microphone_changed {
             self.save();
+        }
+        if model_changed || keep_changed {
             self.refresh_model();
         }
         if self.rebinding {
@@ -460,6 +467,53 @@ impl App {
         {
             ui.label(RichText::new(error).color(ERROR).small());
         }
+    }
+
+    fn microphone_picker(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(microphones) = &self.microphones else {
+            ui.label(if PLATFORM_SUPPORTED {
+                "Checking microphones…"
+            } else {
+                "System default"
+            });
+            return false;
+        };
+        let selected = microphones.selected(self.settings.microphone.as_deref());
+        let label = match (self.settings.microphone.is_some(), selected) {
+            (true, Some(mic)) => mic.name.clone(),
+            (true, None) => "Selected microphone unavailable".into(),
+            (false, Some(mic)) => format!("Automatic · {}", mic.name),
+            (false, None) => "Automatic · System default".into(),
+        };
+        let mut changed = false;
+        let picker = egui::ComboBox::from_id_salt("microphone")
+            .selected_text(&label)
+            .truncate()
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut self.settings.microphone, None, "Automatic")
+                    .changed();
+                for mic in &microphones.inputs {
+                    changed |= ui
+                        .selectable_value(
+                            &mut self.settings.microphone,
+                            Some(mic.id.clone()),
+                            &mic.name,
+                        )
+                        .changed();
+                }
+            });
+        if picker.response.clicked() {
+            self.capture.scan();
+        }
+        let tooltip = if selected.is_some_and(|mic| mic.hands_free) {
+            format!("{label}\nUses Bluetooth hands-free mode during recording.")
+        } else {
+            label
+        };
+        picker.response.on_hover_text(tooltip);
+        changed
     }
 
     fn save(&mut self) {
@@ -606,7 +660,13 @@ impl eframe::App for App {
                             {
                                 self.rebinding = false;
                             }
-                            ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
+                            if ui
+                                .selectable_value(&mut self.tab, Tab::Settings, "Settings")
+                                .clicked()
+                                && PLATFORM_SUPPORTED
+                            {
+                                self.capture.scan();
+                            }
                         });
                         ui.separator();
                         match self.tab {

@@ -50,6 +50,7 @@ pub struct Settings {
     pub model: Model,
     pub keep_loaded: bool,
     pub shortcut: Shortcut,
+    pub microphone: Option<String>,
 }
 
 impl Default for Settings {
@@ -58,6 +59,7 @@ impl Default for Settings {
             model: Model::default(),
             keep_loaded: true,
             shortcut: Shortcut::default(),
+            microphone: None,
         }
     }
 }

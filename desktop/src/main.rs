@@ -22,9 +22,10 @@ enum Event {
     Open,
     #[cfg_attr(not(windows), allow(dead_code))]
     Quit,
+    Microphones(capture::Microphones),
     MicStarted,
     MicFailed(anyhow::Error),
-    Audio(Option<(Vec<f32>, u32)>),
+    Audio(Vec<f32>, u32),
     Loaded(Model, Result<()>),
     Transcript(Result<String>),
     Delivered(Result<bool>),

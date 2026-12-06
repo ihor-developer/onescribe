@@ -14,6 +14,8 @@ Focus a text field in another app. Hold **F9** to record and release to transcri
 
 **Settings** lets you select the NPU model, change the shortcut, and turn **Keep model loaded** on or off. Calibrated INT8 and preloading are enabled by default. Close the window to keep OneScribe in the tray. Click the tray icon to reopen it, or right-click and choose **Quit** to stop the background app.
 
+**Microphone** shows the input OneScribe will use. **Automatic** follows the Windows default and prefers a separate microphone when the default uses Bluetooth hands-free. You can choose a microphone explicitly. OneScribe opens the microphone for each recording and releases it before transcribing. Model preloading is independent of audio capture.
+
 ## Model files
 
 The prepared graphs are under `models/desktop`. The app uses that folder, the original tokenizer, and the OpenVINO native DLLs from the existing workspace. The same models are used by the original Python runner. The desktop app launches no Python process.
