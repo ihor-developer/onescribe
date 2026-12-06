@@ -1,0 +1,7 @@
+openvino==2026.5.0
+numpy>=2.1,<2.6
+scipy>=1.15,<2
+soundfile>=0.13,<1
+safetensors>=0.7,<1
+tokenizers>=0.22,<1
+huggingface-hub>=0.34,<2
