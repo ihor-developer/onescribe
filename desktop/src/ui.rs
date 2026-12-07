@@ -4,7 +4,7 @@ use crate::{
     capture::{Capture, LIMIT, Microphones},
     delivery::Delivery,
     platform::{self, Desktop, Focus},
-    settings::{Settings, Shortcut},
+    settings::{Settings, Shortcut, Theme},
 };
 use anyhow::Result;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
@@ -14,15 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SURFACE: Color32 = Color32::from_rgb(25, 30, 31);
-const FIELD: Color32 = Color32::from_rgb(35, 42, 42);
-const BORDER: Color32 = Color32::from_rgb(59, 70, 67);
-const TEXT: Color32 = Color32::from_rgb(235, 242, 239);
-const MUTED: Color32 = Color32::from_rgb(164, 179, 173);
-const ACCENT: Color32 = Color32::from_rgb(208, 236, 168);
-const INK: Color32 = Color32::from_rgb(28, 44, 25);
-const ERROR: Color32 = Color32::from_rgb(253, 175, 157);
 const PLATFORM_SUPPORTED: bool = cfg!(windows);
+const INDICATOR_TITLE: &str = "OneScribe recording";
 const INDICATOR_SIZE: egui::Vec2 = egui::vec2(260.0, 67.0);
 
 #[derive(PartialEq)]
@@ -73,6 +66,7 @@ pub struct App {
     settings_error: Option<String>,
     rebinding: bool,
     indicator_position: Option<egui::Pos2>,
+    indicator_geometry: Option<(egui::Vec2, i32)>,
     icon: egui::IconData,
     visible: bool,
     quitting: bool,
@@ -80,7 +74,6 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, icon: &egui::IconData) -> Result<Self> {
-        style(ctx);
         let (send, events) = mpsc::channel();
         let sink = Events {
             send,
@@ -91,6 +84,8 @@ impl App {
             Ok(settings) => (settings, None),
             Err(error) => (Settings::default(), Some(format!("{error:#}"))),
         };
+        style(ctx);
+        ctx.set_theme(settings.theme);
         let shortcut_error = if PLATFORM_SUPPORTED {
             desktop
                 .bind(&settings.shortcut)
@@ -117,6 +112,7 @@ impl App {
                 .or_else(|| (!warnings.is_empty()).then(|| warnings.join(" · "))),
             rebinding: false,
             indicator_position: None,
+            indicator_geometry: None,
             icon: icon.clone(),
             visible: true,
             quitting: false,
@@ -268,8 +264,7 @@ impl App {
         }
     }
 
-    fn transcribe(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
+    fn recording_controls(&mut self, ui: &mut egui::Ui) {
         let (heading, hint) = match self.run {
             Run::Idle => (
                 "Dictate anywhere",
@@ -293,17 +288,17 @@ impl App {
                 "Leave the cursor where you want the text.".into(),
             ),
         };
-        ui.label(RichText::new(heading).size(27.0).strong());
-        ui.label(RichText::new(hint).color(MUTED));
-        ui.add_space(15.0);
+        ui.label(RichText::new(heading).size(28.0).strong());
+        ui.label(RichText::new(hint).weak());
+        ui.add_space(12.0);
         let (label, enabled) = match self.run {
             Run::Idle => ("Start recording", PLATFORM_SUPPORTED),
             Run::Recording { .. } => ("Stop and transcribe", true),
             Run::Stopping | Run::Transcribing | Run::Delivering => ("Working…", false),
         };
-        let button = egui::Button::new(RichText::new(label).strong().color(INK))
-            .fill(ACCENT)
-            .corner_radius(8)
+        let visuals = ui.visuals();
+        let button = egui::Button::new(RichText::new(label).strong().color(visuals.panel_fill))
+            .fill(visuals.text_color())
             .min_size(egui::vec2(ui.available_width(), 42.0));
         if ui.add_enabled(enabled, button).clicked() {
             if matches!(self.run, Run::Idle) {
@@ -314,13 +309,26 @@ impl App {
         }
         ui.add_space(12.0);
         if let Some(error) = &self.shortcut_error {
-            ui.label(RichText::new(error).color(ERROR).small());
+            ui.label(
+                RichText::new(error)
+                    .color(ui.visuals().error_fg_color)
+                    .small(),
+            );
         }
         self.model_status(ui);
+    }
+
+    fn transcribe(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().window_fill())
+            .inner_margin(18)
+            .show(ui, |ui| self.recording_controls(ui));
+
         if !self.transcript.is_empty() {
+            ui.add_space(8.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Last transcript").color(MUTED).small());
+                ui.label(RichText::new("Last transcript").weak().small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(
@@ -347,16 +355,18 @@ impl App {
         if !PLATFORM_SUPPORTED {
             ui.label(
                 RichText::new("Intel NPU transcription is available on Windows.")
-                    .color(MUTED)
+                    .weak()
                     .small(),
             );
             return;
         }
+        let visuals = ui.visuals();
+        let muted = visuals.weak_text_color();
         let (label, color) = match self.model {
-            ModelState::Cold => ("Loads when you start recording", MUTED),
-            ModelState::Loading => ("Loading NPU model…", MUTED),
-            ModelState::Ready => ("Intel NPU ready", ACCENT),
-            ModelState::Failed(_) => ("NPU unavailable", ERROR),
+            ModelState::Cold => ("Loads when you start recording", muted),
+            ModelState::Loading => ("Loading NPU model…", muted),
+            ModelState::Ready => ("Intel NPU ready", muted),
+            ModelState::Failed(_) => ("NPU unavailable", visuals.error_fg_color),
         };
         let response = ui.label(RichText::new(label).color(color).small());
         if let ModelState::Failed(error) = &self.model {
@@ -365,7 +375,7 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
+        let previous_theme = self.settings.theme;
         let idle = matches!(self.run, Run::Idle);
         let mut model_changed = false;
         let mut keep_changed = false;
@@ -375,6 +385,17 @@ impl App {
                 .num_columns(2)
                 .spacing([18.0, 12.0])
                 .show(ui, |ui| {
+                    ui.label("Theme");
+                    ui.horizontal(|ui| {
+                        for (theme, label) in [
+                            (Theme::System, "System"),
+                            (Theme::Light, "Light"),
+                            (Theme::Dark, "Dark"),
+                        ] {
+                            ui.selectable_value(&mut self.settings.theme, theme, label);
+                        }
+                    });
+                    ui.end_row();
                     ui.label("Backend");
                     egui::ComboBox::from_id_salt("backend")
                         .selected_text("Intel NPU")
@@ -425,7 +446,13 @@ impl App {
                 .checkbox(&mut self.settings.keep_loaded, "Keep model loaded")
                 .changed();
         });
-        if model_changed || keep_changed || microphone_changed {
+        let theme_changed = self.settings.theme != previous_theme;
+        if theme_changed {
+            ui.ctx().set_theme(self.settings.theme);
+            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+        if theme_changed || model_changed || keep_changed || microphone_changed {
             self.save();
         }
         if model_changed || keep_changed {
@@ -465,7 +492,11 @@ impl App {
             .into_iter()
             .flatten()
         {
-            ui.label(RichText::new(error).color(ERROR).small());
+            ui.label(
+                RichText::new(error)
+                    .color(ui.visuals().error_fg_color)
+                    .small(),
+            );
         }
     }
 
@@ -520,8 +551,11 @@ impl App {
         self.settings_error = self.settings.save().err().map(|error| format!("{error:#}"));
     }
 
-    fn indicator(&self, ctx: &egui::Context) {
+    fn indicator(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        let visuals = &ctx.style().visuals;
+        let muted = visuals.weak_text_color();
+        let radius = visuals.window_corner_radius;
         let (title, detail, color, meter) = match self.run {
             Run::Recording { started, live, .. } => {
                 ctx.request_repaint_after(Duration::from_millis(32));
@@ -534,19 +568,20 @@ impl App {
                     }
                     .into(),
                     format!("{}:{:02}", seconds / 60, seconds % 60),
-                    ACCENT,
+                    if live { visuals.text_color() } else { muted },
                     Some(self.capture.level()),
                 )
             }
-            Run::Stopping => ("Transcribing…".into(), String::new(), MUTED, None),
+            Run::Stopping => ("Transcribing…".into(), String::new(), muted, None),
             Run::Transcribing if matches!(self.model, ModelState::Loading) => {
-                ("Loading NPU model…".into(), String::new(), MUTED, None)
+                ("Loading NPU model…".into(), String::new(), muted, None)
             }
             Run::Transcribing | Run::Delivering => {
-                ("Transcribing…".into(), String::new(), MUTED, None)
+                ("Transcribing…".into(), String::new(), muted, None)
             }
             Run::Idle => {
                 let Some(notice) = self.notice.as_ref().filter(|notice| now < notice.until) else {
+                    self.indicator_geometry = None;
                     return;
                 };
                 ctx.request_repaint_after(notice.until - now);
@@ -565,13 +600,18 @@ impl App {
                 (
                     title,
                     String::new(),
-                    if notice.error { ERROR } else { ACCENT },
+                    if notice.error {
+                        visuals.error_fg_color
+                    } else {
+                        muted
+                    },
                     None,
                 )
             }
         };
         let mut builder = egui::ViewportBuilder::default()
-            .with_title("OneScribe recording")
+            .with_title(INDICATOR_TITLE)
+            .with_transparent(true)
             .with_inner_size(INDICATOR_SIZE)
             .with_resizable(false)
             .with_decorations(false)
@@ -582,29 +622,43 @@ impl App {
         if let Some(position) = self.indicator_position {
             builder = builder.with_position(position);
         }
-        ctx.show_viewport_immediate(
+        let geometry = ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("recording"),
             builder,
             |ctx, _| {
+                let style = ctx.style();
                 let frame = egui::Frame::new()
-                    .fill(SURFACE)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::symmetric(13, 8));
+                    .fill(style.visuals.window_fill())
+                    .inner_margin(egui::Margin::symmetric(13, 9));
                 egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                    ui.painter().rect_stroke(
+                        ctx.content_rect(),
+                        radius,
+                        style.visuals.window_stroke(),
+                        egui::StrokeKind::Inside,
+                    );
                     ui.horizontal_centered(|ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(35.0, 25.0), egui::Sense::hover());
                         paint_mark(ui.painter(), rect, color, meter);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&title).strong().color(color));
+                            ui.add(egui::Label::new(RichText::new(&title).strong()).truncate());
                             if !detail.is_empty() {
-                                ui.label(RichText::new(&detail).monospace().small().color(MUTED));
+                                ui.label(RichText::new(&detail).monospace().small().weak());
                             }
                         });
                     });
                 });
+                let pixels_per_point = ctx.pixels_per_point();
+                let size = (ctx.viewport_rect().size() * pixels_per_point).round();
+                let diameter = (2.0 * f32::from(radius.nw) * pixels_per_point).round() as i32;
+                (size, diameter)
             },
         );
+        if self.indicator_geometry != Some(geometry) {
+            self.indicator_geometry = Some(geometry);
+            platform::clip_indicator(INDICATOR_TITLE, geometry.1);
+        }
     }
 }
 
@@ -626,8 +680,8 @@ impl eframe::App for App {
         if self.visible {
             let builder = egui::ViewportBuilder::default()
                 .with_title("OneScribe")
-                .with_inner_size([430.0, 355.0])
-                .with_min_inner_size([390.0, 335.0])
+                .with_inner_size([430.0, 390.0])
+                .with_min_inner_size([390.0, 370.0])
                 .with_icon(self.icon.clone());
             ctx.show_viewport_immediate(main_viewport(), builder, |ctx, _| {
                 if ctx.input(|input| input.viewport().close_requested()) {
@@ -643,37 +697,45 @@ impl eframe::App for App {
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                     return;
                 }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(SURFACE).inner_margin(22))
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                            paint_mark(ui.painter(), rect, ACCENT, None);
-                            ui.label(RichText::new("OneScribe").size(21.0).strong());
-                        });
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_value(&mut self.tab, Tab::Transcribe, "Transcribe")
-                                .changed()
-                            {
-                                self.rebinding = false;
-                            }
-                            if ui
-                                .selectable_value(&mut self.tab, Tab::Settings, "Settings")
-                                .clicked()
-                                && PLATFORM_SUPPORTED
-                            {
-                                self.capture.scan();
-                            }
-                        });
-                        ui.separator();
-                        match self.tab {
-                            Tab::Transcribe => self.transcribe(ui),
-                            Tab::Settings => self.settings(ui),
-                        }
+                let panel = egui::Frame::central_panel(&ctx.style()).inner_margin(22);
+                egui::CentralPanel::default().frame(panel).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                        let visuals = ui.visuals();
+                        ui.painter().rect_filled(rect, 8, visuals.text_color());
+                        paint_mark(ui.painter(), rect.shrink(5.0), visuals.panel_fill, None);
+                        ui.label(RichText::new("OneScribe").size(19.0).strong());
                     });
+                    ui.add_space(8.0);
+                    egui::Frame::group(ui.style())
+                        .fill(ui.visuals().window_fill())
+                        .inner_margin(4)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_value(&mut self.tab, Tab::Transcribe, "Transcribe")
+                                    .changed()
+                                {
+                                    self.rebinding = false;
+                                }
+                                if ui
+                                    .selectable_value(&mut self.tab, Tab::Settings, "Settings")
+                                    .clicked()
+                                    && PLATFORM_SUPPORTED
+                                {
+                                    self.capture.scan();
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
+                    match self.tab {
+                        Tab::Transcribe => self.transcribe(ui),
+                        Tab::Settings => {
+                            egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+                        }
+                    }
+                });
             });
         }
         self.indicator(ctx);
@@ -698,19 +760,21 @@ fn paint_mark(painter: &egui::Painter, rect: egui::Rect, color: Color32, meter: 
 }
 
 pub fn icon() -> egui::IconData {
-    let width = 32;
+    let width = 32_usize;
     let mut rgba = Vec::with_capacity(width * width * 4);
     for y in 0..width {
         for x in 0..width {
-            let background = (3..29).contains(&x) && (3..29).contains(&y);
+            let dx = x.abs_diff(x.clamp(9, 22));
+            let dy = y.abs_diff(y.clamp(9, 22));
+            let background = dx * dx + dy * dy <= 36;
             let wave = [3, 5, 9, 5, 3]
                 .into_iter()
                 .enumerate()
                 .any(|(i, h)| (6 + i * 4..9 + i * 4).contains(&x) && (16 - h..16 + h).contains(&y));
             rgba.extend(if wave {
-                [208, 236, 168, 255]
+                [245, 245, 245, 255]
             } else if background {
-                [25, 30, 31, 255]
+                [20, 20, 20, 255]
             } else {
                 [0, 0, 0, 0]
             });
@@ -724,15 +788,50 @@ pub fn icon() -> egui::IconData {
 }
 
 fn style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = SURFACE;
-    visuals.window_fill = SURFACE;
-    visuals.override_text_color = Some(TEXT);
-    visuals.widgets.inactive.bg_fill = FIELD;
-    visuals.widgets.inactive.weak_bg_fill = FIELD;
-    visuals.widgets.hovered.bg_fill = BORDER;
-    visuals.widgets.hovered.weak_bg_fill = BORDER;
-    visuals.selection.bg_fill = Color32::from_rgb(66, 89, 61);
-    visuals.hyperlink_color = ACCENT;
-    ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+
+        let visuals = &mut style.visuals;
+        let dark = visuals.dark_mode;
+        let gray = |dark_value, light_value| {
+            Color32::from_gray(if dark { dark_value } else { light_value })
+        };
+        let text = gray(245, 23);
+        let border = egui::Stroke::new(1.0, gray(48, 216));
+        visuals.panel_fill = gray(10, 255);
+        visuals.window_fill = gray(20, 248);
+        visuals.window_stroke = border;
+        visuals.window_corner_radius = 12.into();
+        visuals.menu_corner_radius = 8.into();
+        visuals.weak_text_color = Some(gray(163, 99));
+        visuals.extreme_bg_color = visuals.panel_fill;
+        visuals.selection.bg_fill = gray(43, 230);
+        visuals.selection.stroke = egui::Stroke::new(1.0, text);
+        visuals.error_fg_color = if dark {
+            Color32::from_rgb(255, 143, 143)
+        } else {
+            Color32::from_rgb(177, 36, 36)
+        };
+
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.bg_stroke = border;
+        widgets.noninteractive.fg_stroke.color = text;
+        widgets.noninteractive.corner_radius = 12.into();
+        for (widget, fill) in [
+            (&mut widgets.inactive, gray(23, 255)),
+            (&mut widgets.hovered, gray(38, 239)),
+            (&mut widgets.active, gray(48, 230)),
+            (&mut widgets.open, gray(28, 244)),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = border;
+            widget.fg_stroke.color = text;
+            widget.corner_radius = 8.into();
+            widget.expansion = 0.0;
+        }
+        widgets.hovered.bg_stroke.color = gray(86, 155);
+        widgets.active.bg_stroke.color = gray(160, 95);
+    });
 }

@@ -2,10 +2,10 @@
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{Desktop, Focus, PasteTarget, indicator_position};
+pub use windows::{Desktop, Focus, PasteTarget, clip_indicator, indicator_position};
 
 #[cfg(not(windows))]
-pub use unsupported::{Desktop, Focus, PasteTarget, indicator_position};
+pub use unsupported::{Desktop, Focus, PasteTarget, clip_indicator, indicator_position};
 
 #[cfg(not(windows))]
 mod unsupported {
@@ -43,4 +43,6 @@ mod unsupported {
     pub fn indicator_position(_size: egui::Vec2) -> Option<egui::Pos2> {
         None
     }
+
+    pub fn clip_indicator(_title: &str, _diameter: i32) {}
 }

@@ -44,6 +44,25 @@ impl Shortcut {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl From<Theme> for egui::ThemePreference {
+    fn from(theme: Theme) -> Self {
+        match theme {
+            Theme::System => Self::System,
+            Theme::Light => Self::Light,
+            Theme::Dark => Self::Dark,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -51,6 +70,7 @@ pub struct Settings {
     pub keep_loaded: bool,
     pub shortcut: Shortcut,
     pub microphone: Option<String>,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -60,6 +80,7 @@ impl Default for Settings {
             keep_loaded: true,
             shortcut: Shortcut::default(),
             microphone: None,
+            theme: Theme::default(),
         }
     }
 }
